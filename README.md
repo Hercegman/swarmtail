@@ -57,8 +57,11 @@ needed: every directory with a `*.log` file is a service.
 - Lines are expected as `Mon D HH:MM:SS host tag[pid]: message` or with an
   ISO timestamp. Replica and node come from the tag and the host field.
 - Levels are found in JSON (`level`), logfmt (`level=`), leading markers
-  (`ERROR:`, `[warn]`) and nginx style brackets. Statuses are found in
-  access log lines and JSON (`status`).
+  (`ERROR:`, `[warn]`, `[INF]`), and the native formats of nginx,
+  PostgreSQL, Redis, NATS, OpenSearch and Python logging. Statuses are
+  found in access log lines and JSON (`status`).
+- The service name comes from the swarm task name in the syslog tag when
+  there is one, otherwise from the directory name.
 - Directories named after a 12 character container ID are skipped unless
   `--all` is given.
 - A directory whose name was cut at 32 characters by syslog is merged with

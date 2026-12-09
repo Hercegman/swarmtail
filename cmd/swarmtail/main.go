@@ -195,6 +195,19 @@ func useColor(mode string) bool {
 	return tty && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 }
 
+// taskName prefers the swarm service name found in the file's last line
+// over the directory name: some rsyslog templates name the directory after
+// the service alone and leave the stack out.
+func taskName(root *os.Root, t file.Target) string {
+	lines, _, _, err := file.LastLines(root, t.Path, 1)
+	if err == nil && len(lines) == 1 {
+		if name, ok := parse.TagService(lines[0]); ok {
+			return name
+		}
+	}
+	return t.Service
+}
+
 func run(c config) error {
 	flt, err := newFilter(c)
 	if err != nil {
@@ -223,6 +236,7 @@ func run(c config) error {
 	var targets []file.Target
 	services := map[string]bool{}
 	for _, t := range sc.Targets {
+		t.Service = taskName(root, t)
 		if flt.service(t.Service) {
 			targets = append(targets, t)
 			services[t.Service] = true
@@ -278,8 +292,10 @@ func run(c config) error {
 	lines := make(chan file.Line, 4096)
 	tailer := &file.Tailer{Root: root, Poll: pollInterval, Out: lines}
 	known := map[string]bool{}
-	for _, t := range targets {
+	for _, t := range sc.Targets {
 		known[t.Path] = true
+	}
+	for _, t := range targets {
 		go tailer.Follow(ctx, t, offsets[t.Path])
 	}
 
@@ -298,8 +314,12 @@ func run(c config) error {
 				continue
 			}
 			for _, t := range sc.Targets {
-				if !known[t.Path] && flt.service(t.Service) {
-					known[t.Path] = true
+				if known[t.Path] {
+					continue
+				}
+				known[t.Path] = true
+				t.Service = taskName(root, t)
+				if flt.service(t.Service) {
 					go tailer.Follow(ctx, t, 0)
 				}
 			}

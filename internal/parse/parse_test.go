@@ -70,6 +70,41 @@ func TestLine(t *testing.T) {
 			level: event.Warn, msg: `ts=1 level=warn msg="slow"`, node: "node-1", hhmmss: "12:00:02",
 		},
 		{
+			name: "nats style pid, timestamp and short code", svc: "mq_nats",
+			in:    "Dec  9 14:11:35 node-1 mq_nats.1." + task + "[1]: [1] 2026/12/09 14:11:35.261137 [WRN] slow consumer cid:185",
+			level: event.Warn, msg: "slow consumer cid:185", replica: "1", node: "node-1", hhmmss: "14:11:35",
+		},
+		{
+			name: "bracketed timestamp then padded level", svc: "search_node",
+			in:    "Dec  9 14:11:34 node-1 search_node.1." + task + "[1]: [2026-12-09T14:11:34,887][INFO ][o.o.j.Client     ] [n1] running action",
+			level: event.Info, msg: "[o.o.j.Client     ] [n1] running action", replica: "1", node: "node-1", hhmmss: "14:11:34",
+		},
+		{
+			name: "postgres error", svc: "db_postgres",
+			in:    "Dec  9 14:11:29 node-1 db_postgres.1." + task + "[1]: 2026-12-09 14:11:29.354 UTC [92] ERROR:  relation \"x\" does not exist",
+			level: event.Error, msg: `relation "x" does not exist`, replica: "1", node: "node-1", hhmmss: "14:11:29",
+		},
+		{
+			name: "postgres log and continuation", svc: "db_postgres",
+			in:  "Dec  9 14:11:29 node-1 db_postgres.1." + task + "[1]: 2026-12-09 14:11:29.354 UTC [92] STATEMENT:  SELECT 1",
+			msg: "STATEMENT:  SELECT 1", replica: "1", node: "node-1", hhmmss: "14:11:29",
+		},
+		{
+			name: "redis", svc: "cache_redis",
+			in:    "Dec  9 14:01:00 node-1 cache_redis.1." + task + "[1]: 1:M 09 Dec 2026 14:01:00.143 # Connection refused",
+			level: event.Warn, msg: "Connection refused", replica: "1", node: "node-1", hhmmss: "14:01:00",
+		},
+		{
+			name: "python logging", svc: "reco",
+			in:    "Dec  9 14:00:29 node-1 reco.1." + task + "[1]: 2026-12-09 14:00:29,101 - reco.engine - WARNING - no neighbours",
+			level: event.Warn, msg: "- reco.engine - WARNING - no neighbours", replica: "1", node: "node-1", hhmmss: "14:00:29",
+		},
+		{
+			name: "access line with a non http request", svc: "web_nginx",
+			in:     `Dec  9 12:00:01 node-1 web_nginx[1]: 192.0.2.9 - - [09/Dec/2026:00:48:07 +0000] "\x16\x03\x01" 400 157 "-" "-"`,
+			status: 400, msg: `192.0.2.9 - - [09/Dec/2026:00:48:07 +0000] "\x16\x03\x01" 400 157 "-" "-"`, node: "node-1", hhmmss: "12:00:01",
+		},
+		{
 			name: "no syslog prefix at all", svc: "x",
 			in:  "just some text with 200 in it",
 			msg: "just some text with 200 in it", hhmmss: "13:00:00",
@@ -93,6 +128,15 @@ func TestServiceFromTag(t *testing.T) {
 	e := Line("", []byte("Dec  9 12:00:00 n shop_api.2."+task+"[1]: hi"), time.Now())
 	if e.Service != "shop_api" || e.Replica != "2" {
 		t.Errorf("got %q %q", e.Service, e.Replica)
+	}
+}
+
+func TestTagService(t *testing.T) {
+	if s, ok := TagService([]byte("Dec  9 12:00:00 n db_postgres.1." + task + "[1]: hi")); !ok || s != "db_postgres" {
+		t.Errorf("got %q %v", s, ok)
+	}
+	if _, ok := TagService([]byte("Dec  9 12:00:00 n haproxy[1]: hi")); ok {
+		t.Error("a plain tag is not a task name")
 	}
 }
 

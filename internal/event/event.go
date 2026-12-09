@@ -26,15 +26,15 @@ func (l Level) String() string { return names[l] }
 // ParseLevel maps the many spellings found in real logs onto a Level.
 func ParseLevel(s string) (Level, bool) {
 	switch strings.ToLower(s) {
-	case "trace":
+	case "trace", "trc":
 		return Trace, true
-	case "debug":
+	case "debug", "dbg":
 		return Debug, true
-	case "info", "notice":
+	case "info", "notice", "inf", "log":
 		return Info, true
-	case "warn", "warning":
+	case "warn", "warning", "wrn":
 		return Warn, true
-	case "error", "err", "fatal", "panic", "crit", "critical", "emerg", "alert":
+	case "error", "err", "fatal", "panic", "crit", "critical", "emerg", "alert", "ftl":
 		return Error, true
 	}
 	return None, false

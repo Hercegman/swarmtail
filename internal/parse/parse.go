@@ -13,6 +13,8 @@ import (
 
 const (
 	levelWords = `trace|debug|info|notice|warning|warn|error|err|fatal|panic|critical|crit|emerg|alert`
+	// three letter codes are only trusted inside brackets: [INF] [WRN] [ERR]
+	shortWords = `trc|dbg|inf|wrn|ftl`
 	methods    = `GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`
 	tagAndMsg  = ` (\S+) ([^\s\[:]+)(?:\[\d+\])?: ?(.*)$`
 )
@@ -21,13 +23,23 @@ var (
 	reRFC3164 = regexp.MustCompile(`^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d)` + tagAndMsg)
 	reISO     = regexp.MustCompile(`^(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))` + tagAndMsg)
 
-	reLeadTS    = regexp.MustCompile(`^\[?\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\]?\s+`)
-	reLeadLevel = regexp.MustCompile(`^(\[?)((?i:` + levelWords + `))(\]?)(:?)(?:\s+|$)`)
+	reLeadPID   = regexp.MustCompile(`^\[\d+\] `)
+	reLeadTS    = regexp.MustCompile(`^\[?\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?(?:\]\s*|\s+)`)
+	reLeadBrack = regexp.MustCompile(`^\[\s*((?i:` + levelWords + `|` + shortWords + `))\s*\]:?\s*`)
+	reLeadLevel = regexp.MustCompile(`^((?i:` + levelWords + `))(:?)(?:\s+|$)`)
 	reLogfmt    = regexp.MustCompile(`(?:^|\s)(?:level|lvl|severity)="?([A-Za-z]+)`)
-	reBracket   = regexp.MustCompile(`\[((?i:` + levelWords + `))\]`)
+	reBracket   = regexp.MustCompile(`\[\s*((?i:` + levelWords + `|` + shortWords + `))\s*\]`)
+	// python logging: "name - INFO - message"
+	reDashed = regexp.MustCompile(`(?:^|\s)- (TRACE|DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL) - `)
+	// postgres: "UTC [92] ERROR:  message"
+	rePostgres = regexp.MustCompile(`^([A-Z]{2,5} \[\d+\] )(?:([A-Z]+)\d?:\s+)?`)
+	// redis: "1:M 09 Dec 2026 14:01:00.143 * message"
+	reRedis = regexp.MustCompile(`^\d+:[A-Z] \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d\.\d+ ([.\-*#]) `)
 
 	reStatusMethod = regexp.MustCompile(`(?:^|[\s:])([1-5]\d\d) (?:` + methods + `)\b`)
 	reStatusCLF    = regexp.MustCompile(`"(?:` + methods + `) [^"]*" ([1-5]\d\d)\b`)
+	// a request line that is not HTTP at all (TLS bytes on a plain port)
+	reStatusCLFAny = regexp.MustCompile(`\] "[^"]*" ([1-5]\d\d) (?:\d+|-)(?: |$)`)
 	reStatusKV     = regexp.MustCompile(`\bstatus(?:_code)?[=:]\s*"?([1-5]\d\d)\b`)
 
 	reTaskID = regexp.MustCompile(`^[a-z0-9]{25}$`)
@@ -73,6 +85,25 @@ func rfc3164Time(s string, now time.Time) time.Time {
 		t = t.AddDate(-1, 0, 0)
 	}
 	return t
+}
+
+// TagService returns the service name from the syslog tag of a raw line,
+// but only when the tag is a full swarm task name. Such a tag is more
+// reliable than the directory name, which depends on the rsyslog template.
+func TagService(raw []byte) (string, bool) {
+	line := string(raw)
+	m := reRFC3164.FindStringSubmatch(line)
+	if m == nil {
+		m = reISO.FindStringSubmatch(line)
+	}
+	if m == nil {
+		return "", false
+	}
+	parts := strings.Split(m[3], ".")
+	if n := len(parts); n >= 3 && reTaskID.MatchString(parts[n-1]) {
+		return strings.Join(parts[:n-2], "."), true
+	}
+	return "", false
 }
 
 // applyTag reads a swarm task name: service.SLOT.TASKID for replicated
@@ -145,20 +176,46 @@ func numericLevel(v float64) event.Level {
 // fromText finds the level in a plain line and returns the message with the
 // application's own timestamp and level marker removed.
 func fromText(e *event.Event, msg string) string {
+	msg = reLeadPID.ReplaceAllString(msg, "")
 	msg = reLeadTS.ReplaceAllString(msg, "")
+	if m := reLeadBrack.FindStringSubmatch(msg); m != nil {
+		e.Level, _ = event.ParseLevel(m[1])
+		return reLeadTS.ReplaceAllString(msg[len(m[0]):], "")
+	}
 	if m := reLeadLevel.FindStringSubmatch(msg); m != nil {
-		e.Level, _ = event.ParseLevel(m[2])
-		// Strip only an unmistakable marker ("[error]", "ERROR:", "WARN"),
-		// never a sentence that merely starts with "Error ...".
-		marker := (m[1] != "" && m[3] != "") || m[4] != "" || m[2] == strings.ToUpper(m[2])
-		if marker {
+		e.Level, _ = event.ParseLevel(m[1])
+		// Strip only an unmistakable marker ("ERROR:", "WARN"), never a
+		// sentence that merely starts with "Error ...".
+		if m[2] != "" || m[1] == strings.ToUpper(m[1]) {
 			msg = reLeadTS.ReplaceAllString(msg[len(m[0]):], "")
 		}
 		return msg
 	}
-	if m := reLogfmt.FindStringSubmatch(head(msg, 256)); m != nil {
+	if m := rePostgres.FindStringSubmatch(msg); m != nil {
+		if l, ok := event.ParseLevel(m[2]); ok {
+			e.Level = l
+			return msg[len(m[0]):]
+		}
+		// STATEMENT, DETAIL, HINT: continuation lines, keep the keyword
+		return msg[len(m[1]):]
+	}
+	if m := reRedis.FindStringSubmatch(msg); m != nil {
+		switch m[1] {
+		case "#":
+			e.Level = event.Warn
+		case "*":
+			e.Level = event.Info
+		default:
+			e.Level = event.Debug
+		}
+		return msg[len(m[0]):]
+	}
+	h := head(msg, 256)
+	if m := reLogfmt.FindStringSubmatch(h); m != nil {
 		e.Level, _ = event.ParseLevel(m[1])
 	} else if m := reBracket.FindStringSubmatch(head(msg, 96)); m != nil {
+		e.Level, _ = event.ParseLevel(m[1])
+	} else if m := reDashed.FindStringSubmatch(head(msg, 128)); m != nil {
 		e.Level, _ = event.ParseLevel(m[1])
 	}
 	return msg
@@ -166,7 +223,7 @@ func fromText(e *event.Event, msg string) string {
 
 func findStatus(msg string) int {
 	h := head(msg, 512)
-	for _, re := range []*regexp.Regexp{reStatusMethod, reStatusCLF, reStatusKV} {
+	for _, re := range []*regexp.Regexp{reStatusMethod, reStatusCLF, reStatusKV, reStatusCLFAny} {
 		if m := re.FindStringSubmatch(h); m != nil {
 			n, _ := strconv.Atoi(m[1])
 			return n
