@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-12-09
 
 - Follow every `*.log` file under a per-service log tree as one stream.
 - Level and HTTP status badges, stable per-service colors.

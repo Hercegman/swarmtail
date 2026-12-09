@@ -30,3 +30,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: build
         run: CGO_ENABLED=0 go build -trimpath ./cmd/swarmtail
+      - name: release dry run
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
