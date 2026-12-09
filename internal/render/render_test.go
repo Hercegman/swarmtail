@@ -20,10 +20,10 @@ func TestSanitizeHostileLines(t *testing.T) {
 		"\x1bPpayload\x1b\\",
 		"\x1b]0;never closed",
 		"raw c1 \x9b31m and \u009b31m",
-		"bidi ‮]ipa_dorp[}002{",
-		"zero​width",
+		"bidi \u202e]ipa_dorp[}002{",
+		"zero\u200bwidth",
 		"bad utf8 \xff\xfe and nul \x00",
-		"two\nlines three",
+		"two\nlines\u2028three",
 	}
 	for _, in := range hostile {
 		out := Sanitize(in)
